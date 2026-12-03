@@ -414,20 +414,7 @@ def bild_aus_hex(hx):
 
 def braucht_startwert(lines, cs):
     """Namen, die gelesen werden, bevor sie im Programm einen Wert bekommen."""
-    ident = core._IDENT; key = (lambda n: n) if cs else (lambda n: n.upper())
-    gesetzt, braucht = set(), set()
-    for line in lines:
-        line = line.split("//")[0]
-        for st in line.split(";"):
-            m = re.match(r"(?i)\s*(?:if|while)\s+(.*?)\s+(?:then|do)\s+(.*)", st)
-            cond, body = (m.group(1), m.group(2)) if m else ("", st)
-            m2 = re.match(r"\s*(" + ident + r")\s*:?=(.*)", body)
-            ziel, rhs = (m2.group(1), m2.group(2)) if m2 else (None, body)
-            for n in re.findall(ident, cond + " " + rhs):
-                if n.upper() in core._FUN or n.upper() in core.KEYWORDS: continue
-                if key(n) not in gesetzt: braucht.add(key(n))
-            if ziel and not m: gesetzt.add(key(ziel))
-    return braucht
+    return core.braucht_startwert(lines, cs)
 
 
 class AlgoDialog(QDialog):

@@ -186,9 +186,36 @@ def parse(path):
 
 # ---------------------------------------------------------------- Interpreter
 
+class Rechenfehler(Exception):
+    """Fehler beim Rechnen (die bis dahin berechneten Werte bleiben erhalten)."""
+
+
+class StartwertFehler(FormatError):
+    """Eine Groesse wird benutzt, bevor sie einen Wert hat."""
+
+
+def _zahl(x):
+    return ("%.6g" % x).replace(".", ",")
+
+
+def _sqrt(x):
+    if x < 0: raise ValueError(f"SQRT({_zahl(x)}) ist nicht definiert (keine Wurzel aus negativen Zahlen)")
+    return math.sqrt(x)
+
+
+def _ln(x):
+    if not x > 0: raise ValueError(f"LN({_zahl(x)}) ist nicht definiert (Logarithmus nur für Zahlen größer 0)")
+    return math.log(x)
+
+
+def _exp(x):
+    try: return math.exp(x)
+    except OverflowError: raise OverflowError(f"EXP({_zahl(x)}) ist zu groß") from None
+
+
 _FUN = {
-    "SIN": math.sin, "COS": math.cos, "ARCTAN": math.atan, "EXP": math.exp,
-    "LN": math.log, "SQR": lambda x: x * x, "SQRT": math.sqrt,
+    "SIN": math.sin, "COS": math.cos, "ARCTAN": math.atan, "EXP": _exp,
+    "LN": _ln, "SQR": lambda x: x * x, "SQRT": _sqrt,
     "FRAC": lambda x: x - math.trunc(x), "INT": lambda x: float(math.trunc(x)),
     "ABS": abs, "RANDOM": lambda x=1.0: random.random() * x,
 }
@@ -326,6 +353,32 @@ def dump(doc):
 KEYWORDS = {"IF", "THEN", "WHILE", "DO"}
 
 
+_NUM = r"\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?"
+
+
+def namen_in(text):
+    """Namen in einem Ausdruck; Zahlen (auch 2,5e3) werden als Ganzes uebersprungen, Ziffern in Namen (v0) bleiben."""
+    return [x for x in re.findall(_NUM + "|" + _IDENT, text) if not x[0].isdigit()]
+
+
+def braucht_startwert(lines, cs=False):
+    """Namen, die gelesen werden, bevor sie im Programm einen Wert bekommen (in Reihenfolge)."""
+    key = (lambda n: n) if cs else (lambda n: n.upper())
+    gesetzt, braucht = set(), {}
+    for line in lines:
+        line = line.split("//")[0]
+        for st in line.split(";"):
+            m = re.match(r"(?is)\s*(?:if|while)\s+(.*?)\s+(?:then|do)\s+(.*)", st)
+            cond, body = (m.group(1), m.group(2)) if m else ("", st)
+            m2 = re.match(r"(?s)\s*(" + _IDENT + r")\s*:?=(.*)", body)
+            ziel, rhs = (m2.group(1), m2.group(2)) if m2 else (None, body)
+            for n in namen_in(cond + " " + rhs):
+                if n.upper() in _FUN or n.upper() in KEYWORDS: continue
+                if key(n) not in gesetzt: braucht[key(n)] = True
+            if ziel and not m: gesetzt.add(key(ziel))
+    return braucht
+
+
 def program_variables(lines, case_sensitive=False):
     """Alle Variablennamen eines Programms in Reihenfolge des ersten Auftretens, und die zugewiesenen."""
     seen, assigned = [], set()
@@ -336,7 +389,7 @@ def program_variables(lines, case_sensitive=False):
             m = re.match(r"\s*(" + _IDENT + r")\s*:?=", body)
             if m:
                 assigned.add(m.group(1) if case_sensitive else m.group(1).upper())
-            for name in re.findall(_IDENT, st):
+            for name in namen_in(st):
                 up = name.upper()
                 if up in _FUN or up in KEYWORDS: continue
                 key = name if case_sensitive else up
@@ -350,17 +403,55 @@ class Runner:
         self.sim = sim
         self.cs = bool(sim["gross_klein"])
         self.env = dict(_FUN)
+        # Groessen, die gelesen werden, bevor sie einen Wert bekommen, brauchen einen Startwert
+        key = lambda n: _ident(n, self.cs)
+        var_nach = {key(v["name"]): v for v in sim["variablen"]}
+        fehlt = [(var_nach.get(key(n)) or {"name": n})["name"] for n in braucht_startwert(sim["programm"], self.cs)
+                 if not (var_nach.get(key(n)) or {}).get("startwert_aktiv")]
+        if fehlt:
+            raise StartwertFehler(
+                (f"Für {fehlt[0]} ist kein Wert definiert." if len(fehlt) == 1 else f"Für {', '.join(fehlt)} sind keine Werte definiert.")
+                + ("\nDiese Größe wird" if len(fehlt) == 1 else "\nDiese Größen werden") + " im Programm benutzt, bevor sie einen Wert bekommen."
+                + "\nBitte unter „Simulation bearbeiten“ einen Startwert eintragen (auch 0 ist ein Wert).")
         for v in sim["variablen"]:
-            self.env[_ident(v["name"], self.cs)] = v["startwert"]
+            self.env[key(v["name"])] = v["startwert"]
             v["werte"] = []
-        self.code = compile(translate(sim["programm"], self.cs), "<Programm>", "exec")
+        py = translate(sim["programm"], self.cs)
+        self.code = compile(py, "<Programm>", "exec")
+        # jede Anweisung einzeln, damit eine Fehlermeldung sagen kann, wo es passiert ist
+        self.codes = [compile(c, "<Programm>", "exec") for c in py.split("\n")] if py else []
+        self.quelle = [st for line in sim["programm"] for st in (x.strip() for x in line.split("//")[0].strip().split(";")) if st]
 
     def step(self, n):
         vs = [(v["werte"], _ident(v["name"], self.cs)) for v in self.sim["variablen"]]
+        namen = [v["name"] for v in self.sim["variablen"]]
         for _ in range(n):
             if vs and len(vs[0][0]) >= MAX_WERTE: break
-            exec(self.code, self.env)
-            for werte, key in vs: werte.append(float(self.env[key]))
+            durchlauf = (len(vs[0][0]) if vs else 0) + 1
+            vorher = [self.env.get(k) for _, k in vs]
+            for i, c in enumerate(self.codes):
+                wo = f"\nin „{self.quelle[i] if i < len(self.quelle) else '?'}“ ({durchlauf}. Durchlauf)"
+                try:
+                    exec(c, self.env)
+                except ZeroDivisionError:
+                    raise Rechenfehler("Division durch Null" + wo) from None
+                except (ValueError, OverflowError) as e:
+                    raise Rechenfehler(str(e) + wo) from None
+                except NameError as e:
+                    m = re.search(r"'v_([^']+)'", str(e))
+                    raise StartwertFehler(f"{m.group(1) if m else e} hat keinen Wert." + wo) from None
+            nan, unendlich = [], []
+            for j, (_, k) in enumerate(vs):
+                x = self.env.get(k)
+                if not isinstance(x, (int, float)): raise StartwertFehler(f"{namen[j]} hat keinen Wert.")
+                if not math.isfinite(x) and (vorher[j] is None or math.isfinite(vorher[j])):
+                    (nan if math.isnan(x) else unendlich).append(namen[j])
+            if nan:
+                raise Rechenfehler(f"Der Wert von {', '.join(nan)} ist im {durchlauf}. Durchlauf nicht definiert"
+                                   " (z. B. 0/0, Wurzel oder Logarithmus einer negativen Zahl, oder eine Größe ohne Wert).")
+            if unendlich:
+                raise Rechenfehler(f"Der Wert von {', '.join(unendlich)} wird im {durchlauf}. Durchlauf unendlich (Wert zu groß).")
+            for werte, k in vs: werte.append(float(self.env[k]))
 
 
 # ================================================================ Arbeitsblatt (Blattobjekte)

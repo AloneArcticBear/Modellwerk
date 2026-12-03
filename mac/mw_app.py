@@ -684,6 +684,7 @@ class MainWindow(QMainWindow):
     def rechnen(self, neu=True, schritte=None):
         s = self.sim
         if not s: return False
+        prog = None
         try:
             if neu or self.runner is None or self.runner_sim is not s:
                 self.runner = core.Runner(dict(s, programm=core.expand_makros(s["programm"], self.makros))); self.runner_sim = s
@@ -697,6 +698,10 @@ class MainWindow(QMainWindow):
                     prog.setValue(done)
                     if prog.wasCanceled(): break
             if prog: prog.close()
+        except core.Rechenfehler as e:
+            QMessageBox.warning(self, APP, f"Rechenfehler:\n{e}")
+        except core.StartwertFehler as e:
+            QMessageBox.warning(self, APP, f"Wert fehlt:\n{e}"); self.runner = None; return False
         except ZeroDivisionError:
             QMessageBox.warning(self, APP, "Division durch Null im Programm.")
         except (OverflowError, ValueError) as e:
@@ -705,6 +710,8 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP, "Unbekannte Funktion im Programm."); self.runner = None; return False
         except Exception as e:
             QMessageBox.warning(self, APP, f"Fehler im Programm:\n{e}"); self.runner = None; return False
+        finally:
+            if prog: prog.close()
         self.statusBar().showMessage(f"{len(s['variablen'][0]['werte']) if s['variablen'] else 0} Werte berechnet", 4000)
         return True
 

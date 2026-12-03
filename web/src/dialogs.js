@@ -256,28 +256,7 @@ DL.kurve = async function (k0, bildHex) {
 };
 
 // ------------------------------------------------------------ Algorithmische Modellierung
-function brauchtStartwert(lines, cs) {
-  const key = cs ? (n) => n : (n) => n.toUpperCase();
-  const reId = new RegExp(MW.IDENT.source.slice(1, -1), "g");
-  const gesetzt = new Set(), braucht = new Set();
-  const namen = (t) => (t.replace(/\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?/g, " ").match(reId) || []);
-  for (let line of lines) {
-    line = line.split("//")[0];
-    for (const st of line.split(";")) {
-      const m = /^\s*(?:if|while)\s+(.*?)\s+(?:then|do)\s+(.*)$/is.exec(st);
-      const [cond, body] = m ? [m[1], m[2]] : ["", st];
-      const m2 = new RegExp("^\\s*(" + MW.IDENT.source.slice(1, -1) + ")\\s*:?=(.*)$", "s").exec(body);
-      const [ziel, rhs] = m2 ? [m2[1], m2[2]] : [null, body];
-      for (const n of namen(cond + " " + rhs)) {
-        const u = n.toUpperCase();
-        if (u in MW.FUN || MW.KEYWORDS.has(u)) continue;
-        if (!gesetzt.has(key(n))) braucht.add(key(n));
-      }
-      if (ziel && !m) gesetzt.add(key(ziel));
-    }
-  }
-  return braucht;
-}
+function brauchtStartwert(lines, cs) { return MW.brauchtStartwert(lines, cs); }
 DL.brauchtStartwert = brauchtStartwert;
 function fehlerZeile(lines, cs) {
   for (let i = 0; i < lines.length; i++) {

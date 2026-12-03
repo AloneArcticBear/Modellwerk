@@ -674,7 +674,7 @@ class App {
       this.runner.step(schritte || s.wiederhole);
     } catch (e) {
       if (e.rechenfehler) await UI.msg("Rechenfehler: " + e.message);
-      else { this.runner = null; await UI.msg("Fehler im Programm:\n" + e.message); return false; }
+      else { this.runner = null; await UI.msg((e.startwert ? "Wert fehlt:\n" : "Fehler im Programm:\n") + e.message); return false; }
     }
     this.setStatus(`${s.variablen.length ? s.variablen[0].werte.length : 0} Werte berechnet`);
     return true;

@@ -394,10 +394,10 @@ MW.RND = RND;
 function pyErr(msg) { const e = new Error(msg); e.rechenfehler = true; return e; }
 const FUN = {
   SIN: (x) => Math.sin(x), COS: (x) => Math.cos(x), ARCTAN: (x) => Math.atan(x),
-  EXP: (x) => { const r = Math.exp(x); if (!isFinite(r) && isFinite(x)) throw pyErr("math range error"); return r; },
-  LN: (x) => { if (!(x > 0)) throw pyErr("math domain error"); return Math.log(x); },
+  EXP: (x) => { const r = Math.exp(x); if (!isFinite(r) && isFinite(x)) throw pyErr(`EXP(${String(+(+x).toPrecision(6)).replace(".", ",")}) ist zu groß`); return r; },
+  LN: (x) => { if (!(x > 0)) throw pyErr(`LN(${String(+(+x).toPrecision(6)).replace(".", ",")}) ist nicht definiert (Logarithmus nur für Zahlen größer 0)`); return Math.log(x); },
   SQR: (x) => x * x,
-  SQRT: (x) => { if (x < 0) throw pyErr("math domain error"); return Math.sqrt(x); },
+  SQRT: (x) => { if (x < 0) throw pyErr(`SQRT(${String(+(+x).toPrecision(6)).replace(".", ",")}) ist nicht definiert (keine Wurzel aus negativen Zahlen)`); return Math.sqrt(x); },
   FRAC: (x) => x - Math.trunc(x), INT: (x) => Math.trunc(x), ABS: (x) => Math.abs(x),
   RANDOM: (x = 1.0) => RND.random() * x,
 };
@@ -456,16 +456,39 @@ MW.compile = function (lines, cs) {
 };
 const KEYWORDS = new Set(["IF", "THEN", "WHILE", "DO"]);
 MW.KEYWORDS = KEYWORDS;
+// Namen in einem Ausdruck; Zahlen (auch 2,5e3) werden als Ganzes uebersprungen, Ziffern in Namen (v0, p_1) bleiben
+const NUM_SRC = "\\d+(?:[.,]\\d+)?(?:[eE][+-]?\\d+)?";
+MW.namenIn = (t) => (String(t).match(new RegExp(NUM_SRC + "|" + IDENT_SRC, "g")) || []).filter((x) => !/^\d/.test(x));
+// Namen, die gelesen werden, bevor sie im Programm einen Wert bekommen (brauchen also einen Startwert)
+MW.brauchtStartwert = function (lines, cs = false) {
+  const key = cs ? (n) => n : (n) => n.toUpperCase();
+  const gesetzt = new Set(), braucht = new Set();
+  for (let line of lines) {
+    line = line.split("//")[0];
+    for (const st of line.split(";")) {
+      const m = /^\s*(?:if|while)\s+(.*?)\s+(?:then|do)\s+(.*)$/is.exec(st);
+      const [cond, body] = m ? [m[1], m[2]] : ["", st];
+      const m2 = new RegExp("^\\s*(" + IDENT_SRC + ")\\s*:?=(.*)$", "s").exec(body);
+      const [ziel, rhs] = m2 ? [m2[1], m2[2]] : [null, body];
+      for (const n of MW.namenIn(cond + " " + rhs)) {
+        const u = n.toUpperCase();
+        if (u in FUN || KEYWORDS.has(u)) continue;
+        if (!gesetzt.has(key(n))) braucht.add(key(n));
+      }
+      if (ziel && !m) gesetzt.add(key(ziel));
+    }
+  }
+  return braucht;
+};
 MW.programVariables = function (lines, cs = false) {
   const seen = [], assigned = new Set();
-  const reId = new RegExp(IDENT_SRC, "g");
   for (let line of lines) {
     line = line.split("//")[0];
     for (const st of line.split(";")) {
       const body = st.replace(/^\s*(if|while)\s+.*?\s+(then|do)\s+/i, "");
       const m = new RegExp("^\\s*(" + IDENT_SRC + ")\\s*:?=").exec(body);
       if (m) assigned.add(cs ? m[1] : m[1].toUpperCase());
-      for (const name of st.replace(/\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?/g, " ").match(reId) || []) {
+      for (const name of MW.namenIn(st)) {
         const up = name.toUpperCase();
         if (up in FUN || KEYWORDS.has(up)) continue;
         const key = cs ? name : up;
@@ -478,8 +501,24 @@ MW.programVariables = function (lines, cs = false) {
 class Runner {
   constructor(sim) {
     this.sim = sim; this.cs = !!sim.gross_klein; this.E = {};
-    for (const v of sim.variablen) { this.E[MW.identKey(v.name, this.cs)] = v.startwert; v.werte = []; }
+    // Groessen, die gelesen werden, bevor sie einen Wert bekommen, brauchen einen Startwert
+    const key = (n) => MW.identKey(n, this.cs);
+    const varNach = new Map(sim.variablen.map((v) => [key(v.name), v]));
+    const fehlt = [...MW.brauchtStartwert(sim.programm, this.cs)]
+      .filter((n) => { const v = varNach.get(key(n)); return !v || !v.startwert_aktiv; })
+      .map((n) => (varNach.get(key(n)) || { name: n }).name);
+    if (fehlt.length) {
+      const err = new FormatError((fehlt.length === 1 ? `Für ${fehlt[0]} ist kein Wert definiert.` : `Für ${fehlt.join(", ")} sind keine Werte definiert.`)
+        + `\n${fehlt.length === 1 ? "Diese Größe wird" : "Diese Größen werden"} im Programm benutzt, bevor sie einen Wert bekommen.`
+        + "\nBitte unter „Simulation bearbeiten“ einen Startwert eintragen (auch 0 ist ein Wert).");
+      err.startwert = true; throw err;
+    }
+    for (const v of sim.variablen) { this.E[key(v.name)] = v.startwert; v.werte = []; }
     this.fn = MW.compile(sim.programm, this.cs);
+    // jede Anweisung einzeln, damit eine Fehlermeldung sagen kann, wo es passiert ist
+    this.quelle = [];
+    for (const line of sim.programm) for (const st of line.split("//")[0].trim().split(";").map((x) => x.trim()).filter(Boolean)) this.quelle.push(st);
+    this.fns = MW.translate(sim.programm, this.cs).split("\n").map((c) => new Function("E", "F", c));
   }
   step(n) {
     const vs = this.sim.variablen.map((v) => [v.werte, MW.identKey(v.name, this.cs)]);
@@ -487,14 +526,26 @@ class Runner {
     for (let i = 0; i < n; i++) {
       if (vs.length && vs[0][0].length >= MW.MAX_WERTE) break;
       const vorher = vs.map(([, k]) => E[k]);
-      this.fn(E, FUN);
-      for (let j = 0; j < vs.length; j++) {
-        const x = E[vs[j][1]];
-        if (typeof x !== "number") throw pyErr("Variable " + vs[j][1].slice(2) + " hat keinen Wert");
-        if (!isFinite(x) && isFinite(vorher[j])) {
-          throw pyErr(isNaN(x) ? "Rechenfehler (nicht definierter Wert)" : "Division durch Null oder Wert zu groß");
+      for (let i = 0; i < this.fns.length; i++) {
+        try { this.fns[i](E, FUN); }
+        catch (e) {
+          const t = this.sim.variablen[0] ? this.sim.variablen[0].werte.length + 1 : 1;
+          const f = pyErr(`${e.message}\nin „${this.quelle[i] || "?"}“ (${t}. Durchlauf)`);
+          if (!e.rechenfehler) f.rechenfehler = false;
+          throw f;
         }
       }
+      const name = (j) => this.sim.variablen[j].name;
+      for (let j = 0; j < vs.length; j++) if (typeof E[vs[j][1]] !== "number") throw pyErr(`${name(j)} hat keinen Wert.`);
+      const nan = [], unendlich = [];
+      for (let j = 0; j < vs.length; j++) {
+        const x = E[vs[j][1]];
+        if (!isFinite(x) && isFinite(vorher[j])) (isNaN(x) ? nan : unendlich).push(name(j));
+      }
+      const t = this.sim.variablen[0] ? this.sim.variablen[0].werte.length + 1 : 1;
+      if (nan.length) throw pyErr(`Der Wert von ${nan.join(", ")} ist im ${t}. Durchlauf nicht definiert`
+        + " (z. B. 0/0, Wurzel oder Logarithmus einer negativen Zahl, oder eine Größe ohne Wert).");
+      if (unendlich.length) throw pyErr(`Der Wert von ${unendlich.join(", ")} wird im ${t}. Durchlauf unendlich (Division durch Null oder Wert zu groß).`);
       for (const [werte, k] of vs) werte.push(+E[k]);
     }
   }
@@ -1966,28 +2017,7 @@ DL.kurve = async function (k0, bildHex) {
 };
 
 // ------------------------------------------------------------ Algorithmische Modellierung
-function brauchtStartwert(lines, cs) {
-  const key = cs ? (n) => n : (n) => n.toUpperCase();
-  const reId = new RegExp(MW.IDENT.source.slice(1, -1), "g");
-  const gesetzt = new Set(), braucht = new Set();
-  const namen = (t) => (t.replace(/\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?/g, " ").match(reId) || []);
-  for (let line of lines) {
-    line = line.split("//")[0];
-    for (const st of line.split(";")) {
-      const m = /^\s*(?:if|while)\s+(.*?)\s+(?:then|do)\s+(.*)$/is.exec(st);
-      const [cond, body] = m ? [m[1], m[2]] : ["", st];
-      const m2 = new RegExp("^\\s*(" + MW.IDENT.source.slice(1, -1) + ")\\s*:?=(.*)$", "s").exec(body);
-      const [ziel, rhs] = m2 ? [m2[1], m2[2]] : [null, body];
-      for (const n of namen(cond + " " + rhs)) {
-        const u = n.toUpperCase();
-        if (u in MW.FUN || MW.KEYWORDS.has(u)) continue;
-        if (!gesetzt.has(key(n))) braucht.add(key(n));
-      }
-      if (ziel && !m) gesetzt.add(key(ziel));
-    }
-  }
-  return braucht;
-}
+function brauchtStartwert(lines, cs) { return MW.brauchtStartwert(lines, cs); }
 DL.brauchtStartwert = brauchtStartwert;
 function fehlerZeile(lines, cs) {
   for (let i = 0; i < lines.length; i++) {
@@ -3075,7 +3105,7 @@ class App {
       this.runner.step(schritte || s.wiederhole);
     } catch (e) {
       if (e.rechenfehler) await UI.msg("Rechenfehler: " + e.message);
-      else { this.runner = null; await UI.msg("Fehler im Programm:\n" + e.message); return false; }
+      else { this.runner = null; await UI.msg((e.startwert ? "Wert fehlt:\n" : "Fehler im Programm:\n") + e.message); return false; }
     }
     this.setStatus(`${s.variablen.length ? s.variablen[0].werte.length : 0} Werte berechnet`);
     return true;
