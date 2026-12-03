@@ -22,6 +22,7 @@ langes Drücken öffnet das Kontextmenü. Mit dem Text-Werkzeug (T) schreibt man
 <h3>Programmsprache</h3>
 <p>Zuweisung <code>x := x + v*dt</code>, mehrere Anweisungen mit <code>;</code> trennen, Kommentar mit <code>//</code>,
 Dezimalkomma (<code>0,5</code>).<br>Bedingung: <code>IF x &gt; 3 THEN v := 0</code>, Schleife: <code>WHILE … DO …</code><br>
+Rechnung beenden: <code>IF h &lt; 0 THEN STOP</code> (nur Modellwerk, das Original-Moebius kennt STOP nicht)<br>
 Funktionen: sin, cos, arctan, exp, ln, sqr, sqrt, frac, int, abs, random</p>
 <p>Makro: Zeilen markieren, dann <i>Makro… → Makro erzeugen</i>. Im Programm steht dann <code>{Name}</code>.</p>
 <h3>Speichern</h3>

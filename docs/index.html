@@ -401,6 +401,9 @@ const FUN = {
   FRAC: (x) => x - Math.trunc(x), INT: (x) => Math.trunc(x), ABS: (x) => Math.abs(x),
   RANDOM: (x = 1.0) => RND.random() * x,
 };
+// STOP beendet die Rechnung (Erweiterung von Modellwerk, kennt das Original-Moebius nicht)
+const STOP_SIGNAL = { stop: true };
+Object.defineProperty(FUN, "__STOP__", { value: STOP_SIGNAL, enumerable: false });
 MW.FUN = FUN;
 const IDENT_SRC = "[A-Za-z_ÄÖÜäöüß][A-Za-z_0-9ÄÖÜäöüß]*";
 MW.IDENT = new RegExp("^" + IDENT_SRC + "$");
@@ -435,6 +438,10 @@ MW.translate = function (lines, cs = false) {
         m = /^while\s+(.*?)\s+do\s+(.*)$/is.exec(st);
         if (m) { cond = m[1]; st = m[2]; kw = "while"; }
       }
+      if (/^stop$/i.test(st.trim())) {
+        out.push(cond ? `if (${expr(cond, cs)}) { throw F.__STOP__; }` : "throw F.__STOP__;");
+        continue;
+      }
       let v, e;
       if (st.includes(":=")) { const i = st.indexOf(":="); v = st.slice(0, i); e = st.slice(i + 2); }
       else if (st.includes("=")) { const i = st.indexOf("="); v = st.slice(0, i); e = st.slice(i + 1); }
@@ -454,7 +461,7 @@ MW.compile = function (lines, cs) {
   try { return new Function("E", "F", js); }
   catch (e) { throw new FormatError("Syntax-Fehler im Programm."); }
 };
-const KEYWORDS = new Set(["IF", "THEN", "WHILE", "DO"]);
+const KEYWORDS = new Set(["IF", "THEN", "WHILE", "DO", "STOP"]);
 MW.KEYWORDS = KEYWORDS;
 // Namen in einem Ausdruck; Zahlen (auch 2,5e3) werden als Ganzes uebersprungen, Ziffern in Namen (v0, p_1) bleiben
 const NUM_SRC = "\\d+(?:[.,]\\d+)?(?:[eE][+-]?\\d+)?";
@@ -524,11 +531,13 @@ class Runner {
     const vs = this.sim.variablen.map((v) => [v.werte, MW.identKey(v.name, this.cs)]);
     const E = this.E;
     for (let i = 0; i < n; i++) {
+      if (this.gestoppt) break;
       if (vs.length && vs[0][0].length >= MW.MAX_WERTE) break;
       const vorher = vs.map(([, k]) => E[k]);
       for (let i = 0; i < this.fns.length; i++) {
         try { this.fns[i](E, FUN); }
         catch (e) {
+          if (e === STOP_SIGNAL) { this.gestoppt = true; break; }
           const t = this.sim.variablen[0] ? this.sim.variablen[0].werte.length + 1 : 1;
           const f = pyErr(`${e.message}\nin „${this.quelle[i] || "?"}“ (${t}. Durchlauf)`);
           if (!e.rechenfehler) f.rechenfehler = false;
@@ -1783,6 +1792,7 @@ langes Drücken öffnet das Kontextmenü. Mit dem Text-Werkzeug (T) schreibt man
 <h3>Programmsprache</h3>
 <p>Zuweisung <code>x := x + v*dt</code>, mehrere Anweisungen mit <code>;</code> trennen, Kommentar mit <code>//</code>,
 Dezimalkomma (<code>0,5</code>).<br>Bedingung: <code>IF x &gt; 3 THEN v := 0</code>, Schleife: <code>WHILE … DO …</code><br>
+Rechnung beenden: <code>IF h &lt; 0 THEN STOP</code> (nur Modellwerk, das Original-Moebius kennt STOP nicht)<br>
 Funktionen: sin, cos, arctan, exp, ln, sqr, sqrt, frac, int, abs, random</p>
 <p>Makro: Zeilen markieren, dann <i>Makro… → Makro erzeugen</i>. Im Programm steht dann <code>{Name}</code>.</p>
 <h3>Speichern</h3>
@@ -2940,6 +2950,8 @@ class App {
     if (zuviel) await UI.msg(`Hinweis: Diese Datei enthält mehr als ${MW.MAX_ORIGINAL} Durchläufe.\nModellwerk kann sie wieder öffnen, das Original-Moebius vermutlich nicht.`);
     let bytes;
     try { bytes = this.prgBytes(); } catch (e) { await UI.msg("Speichern fehlgeschlagen:\n" + e.message); return; }
+    if (this.sims.some((x) => x.programm.some((z) => /\bSTOP\b/i.test(z.split("//")[0]))))
+      await UI.msg("Hinweis: Das Programm enthält STOP. Das kennt das Original-Moebius nicht – dort meldet es einen Fehler.");
     const n = this.basisName();
     // als normale Webseite direkt als .prg; in claude.ai sind .prg-Downloads nicht erlaubt, dort in einer .zip
     if (!UI.imArtifact()) { if (await UI.save(n + ".prg", bytes)) UI.toast("Gespeichert."); return; }
@@ -3107,7 +3119,8 @@ class App {
       if (e.rechenfehler) await UI.msg("Rechenfehler: " + e.message);
       else { this.runner = null; await UI.msg((e.startwert ? "Wert fehlt:\n" : "Fehler im Programm:\n") + e.message); return false; }
     }
-    this.setStatus(`${s.variablen.length ? s.variablen[0].werte.length : 0} Werte berechnet`);
+    const anzahl = s.variablen.length ? s.variablen[0].werte.length : 0;
+    this.setStatus(this.runner && this.runner.gestoppt ? `${anzahl} Werte berechnet – Rechnung durch STOP beendet` : `${anzahl} Werte berechnet`);
     return true;
   }
   async weiterRechnen() {
@@ -3115,6 +3128,7 @@ class App {
     const vorhanden = Math.max(0, ...s.variablen.map((v) => v.werte.length));
     const frei = MW.MAX_WERTE - vorhanden;
     if (frei <= 0) { await UI.msg(`Es sind schon ${MW.MAX_WERTE} Werte berechnet (Maximum).`); return; }
+    if (this.runner && this.runnerSim === s && this.runner.gestoppt) { await UI.msg("Die Rechnung wurde durch STOP im Programm beendet.\nWeiter rechnen geht erst, wenn die Bedingung nicht mehr erfüllt ist."); return; }
     const n = await UI.inputInt("Weiter rechnen", "Anzahl weiterer Durchläufe:", Math.min(s.wiederhole, frei), 1, frei);
     if (!n) return;
     this.merke();

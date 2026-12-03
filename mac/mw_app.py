@@ -563,6 +563,8 @@ class MainWindow(QMainWindow):
                      "makros": self.makros, "spec": self.spec}
                 with open(fn, "w", encoding="utf-8") as fh: json.dump(core.to_json(d), fh, ensure_ascii=False)
             else:
+                if any(re.search(r"(?i)\bSTOP\b", z.split("//")[0]) for s in self.sims for z in s["programm"]):
+                    QMessageBox.information(self, APP, "Hinweis: Das Programm enthält STOP. Das kennt das Original-Moebius nicht – dort meldet es einen Fehler.")
                 zuviel = any(s["wiederhole"] > core.MAX_ORIGINAL or any(len(v["werte"]) > core.MAX_ORIGINAL for v in s["variablen"]) for s in self.sims)
                 if zuviel and not getattr(self, "_hinweis_original", False):
                     self._hinweis_original = True
@@ -712,7 +714,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP, f"Fehler im Programm:\n{e}"); self.runner = None; return False
         finally:
             if prog: prog.close()
-        self.statusBar().showMessage(f"{len(s['variablen'][0]['werte']) if s['variablen'] else 0} Werte berechnet", 4000)
+        anzahl = len(s['variablen'][0]['werte']) if s['variablen'] else 0
+        gestoppt = bool(self.runner and getattr(self.runner, "gestoppt", False))
+        self.statusBar().showMessage(f"{anzahl} Werte berechnet" + (" – Rechnung durch STOP beendet" if gestoppt else ""), 6000)
         return True
 
     def weiter_rechnen(self):
@@ -722,6 +726,9 @@ class MainWindow(QMainWindow):
         frei = core.MAX_WERTE - vorhanden
         if frei <= 0:
             QMessageBox.information(self, APP, f"Es sind schon {core.MAX_WERTE} Werte berechnet (Maximum)."); return
+        if self.runner is not None and self.runner_sim is s and getattr(self.runner, "gestoppt", False):
+            QMessageBox.information(self, APP, "Die Rechnung wurde durch STOP im Programm beendet.\n"
+                                    "Weiter rechnen geht erst, wenn die Bedingung nicht mehr erfüllt ist."); return
         n, ok = QInputDialog.getInt(self, "Weiter rechnen", "Anzahl weiterer Durchläufe:", min(s["wiederhole"], frei), 1, frei)
         if not ok: return
         self.merke()

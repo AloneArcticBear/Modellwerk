@@ -204,6 +204,9 @@ const FUN = {
   FRAC: (x) => x - Math.trunc(x), INT: (x) => Math.trunc(x), ABS: (x) => Math.abs(x),
   RANDOM: (x = 1.0) => RND.random() * x,
 };
+// STOP beendet die Rechnung (Erweiterung von Modellwerk, kennt das Original-Moebius nicht)
+const STOP_SIGNAL = { stop: true };
+Object.defineProperty(FUN, "__STOP__", { value: STOP_SIGNAL, enumerable: false });
 MW.FUN = FUN;
 const IDENT_SRC = "[A-Za-z_ÄÖÜäöüß][A-Za-z_0-9ÄÖÜäöüß]*";
 MW.IDENT = new RegExp("^" + IDENT_SRC + "$");
@@ -238,6 +241,10 @@ MW.translate = function (lines, cs = false) {
         m = /^while\s+(.*?)\s+do\s+(.*)$/is.exec(st);
         if (m) { cond = m[1]; st = m[2]; kw = "while"; }
       }
+      if (/^stop$/i.test(st.trim())) {
+        out.push(cond ? `if (${expr(cond, cs)}) { throw F.__STOP__; }` : "throw F.__STOP__;");
+        continue;
+      }
       let v, e;
       if (st.includes(":=")) { const i = st.indexOf(":="); v = st.slice(0, i); e = st.slice(i + 2); }
       else if (st.includes("=")) { const i = st.indexOf("="); v = st.slice(0, i); e = st.slice(i + 1); }
@@ -257,7 +264,7 @@ MW.compile = function (lines, cs) {
   try { return new Function("E", "F", js); }
   catch (e) { throw new FormatError("Syntax-Fehler im Programm."); }
 };
-const KEYWORDS = new Set(["IF", "THEN", "WHILE", "DO"]);
+const KEYWORDS = new Set(["IF", "THEN", "WHILE", "DO", "STOP"]);
 MW.KEYWORDS = KEYWORDS;
 // Namen in einem Ausdruck; Zahlen (auch 2,5e3) werden als Ganzes uebersprungen, Ziffern in Namen (v0, p_1) bleiben
 const NUM_SRC = "\\d+(?:[.,]\\d+)?(?:[eE][+-]?\\d+)?";
@@ -327,11 +334,13 @@ class Runner {
     const vs = this.sim.variablen.map((v) => [v.werte, MW.identKey(v.name, this.cs)]);
     const E = this.E;
     for (let i = 0; i < n; i++) {
+      if (this.gestoppt) break;
       if (vs.length && vs[0][0].length >= MW.MAX_WERTE) break;
       const vorher = vs.map(([, k]) => E[k]);
       for (let i = 0; i < this.fns.length; i++) {
         try { this.fns[i](E, FUN); }
         catch (e) {
+          if (e === STOP_SIGNAL) { this.gestoppt = true; break; }
           const t = this.sim.variablen[0] ? this.sim.variablen[0].werte.length + 1 : 1;
           const f = pyErr(`${e.message}\nin „${this.quelle[i] || "?"}“ (${t}. Durchlauf)`);
           if (!e.rechenfehler) f.rechenfehler = false;

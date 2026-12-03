@@ -190,6 +190,10 @@ class Rechenfehler(Exception):
     """Fehler beim Rechnen (die bis dahin berechneten Werte bleiben erhalten)."""
 
 
+class _Stopp(Exception):
+    """STOP im Programm beendet die Rechnung (Erweiterung von Modellwerk, kennt das Original-Moebius nicht)."""
+
+
 class StartwertFehler(FormatError):
     """Eine Groesse wird benutzt, bevor sie einen Wert hat."""
 
@@ -220,6 +224,7 @@ _FUN = {
     "ABS": abs, "RANDOM": lambda x=1.0: random.random() * x,
 }
 _IDENT = r"[A-Za-z_ÄÖÜäöüß][A-Za-z_0-9ÄÖÜäöüß]*"
+_NUM = r"\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?"
 
 
 def _ident(name, case_sensitive):
@@ -231,7 +236,9 @@ def _expr(e, cs):
     e = re.sub(r"(\d),(\d)", r"\1.\2", e)                  # Dezimalkomma
     e = e.replace("<>", "!=")
     e = re.sub(r"(?<![<>!:=])=(?!=)", "==", e)             # Vergleich
-    return re.sub(_IDENT, lambda m: _ident(m.group(0), cs), e)
+    e = e.replace("^", "**")                                # Potenz
+    # Zahlen (auch 1e-3) unveraendert lassen, nur Namen uebersetzen
+    return re.sub(_NUM + "|" + _IDENT, lambda m: m.group(0) if m.group(0)[0].isdigit() else _ident(m.group(0), cs), e)
 
 
 def translate(lines, case_sensitive=False):
@@ -248,6 +255,9 @@ def translate(lines, case_sensitive=False):
                 m = re.match(r"(?i)while\s+(.*?)\s+do\s+(.*)", st)
                 if m:
                     cond, st, kw = m.group(1), m.group(2), "while"
+            if re.fullmatch(r"(?i)stop", st.strip()):
+                out.append(f"if {_expr(cond, case_sensitive)}: raise _Stopp()" if cond else "raise _Stopp()")
+                continue
             if ":=" in st:
                 var, e = st.split(":=", 1)
             elif "=" in st:
@@ -264,7 +274,7 @@ def translate(lines, case_sensitive=False):
 def run(sim, steps=None):
     """Rechnet eine Simulation nach. Liefert {Variablenname: [Werte nach jedem Durchlauf]}."""
     cs = bool(sim["gross_klein"])
-    env = dict(_FUN)
+    env = dict(_FUN, _Stopp=_Stopp)
     for v in sim["variablen"]:
         env[_ident(v["name"], cs)] = v["startwert"]
     code = compile(translate(sim["programm"], cs), sim["name"], "exec")
@@ -350,10 +360,7 @@ def dump(doc):
 
 # ---------------------------------------------------------------- Hilfen fuer die Oberflaeche
 
-KEYWORDS = {"IF", "THEN", "WHILE", "DO"}
-
-
-_NUM = r"\d+(?:[.,]\d+)?(?:[eE][+-]?\d+)?"
+KEYWORDS = {"IF", "THEN", "WHILE", "DO", "STOP"}
 
 
 def namen_in(text):
@@ -402,7 +409,8 @@ class Runner:
     def __init__(self, sim):
         self.sim = sim
         self.cs = bool(sim["gross_klein"])
-        self.env = dict(_FUN)
+        self.env = dict(_FUN, _Stopp=_Stopp)
+        self.gestoppt = False
         # Groessen, die gelesen werden, bevor sie einen Wert bekommen, brauchen einen Startwert
         key = lambda n: _ident(n, self.cs)
         var_nach = {key(v["name"]): v for v in sim["variablen"]}
@@ -426,6 +434,7 @@ class Runner:
         vs = [(v["werte"], _ident(v["name"], self.cs)) for v in self.sim["variablen"]]
         namen = [v["name"] for v in self.sim["variablen"]]
         for _ in range(n):
+            if self.gestoppt: break
             if vs and len(vs[0][0]) >= MAX_WERTE: break
             durchlauf = (len(vs[0][0]) if vs else 0) + 1
             vorher = [self.env.get(k) for _, k in vs]
@@ -433,6 +442,8 @@ class Runner:
                 wo = f"\nin „{self.quelle[i] if i < len(self.quelle) else '?'}“ ({durchlauf}. Durchlauf)"
                 try:
                     exec(c, self.env)
+                except _Stopp:
+                    self.gestoppt = True; break
                 except ZeroDivisionError:
                     raise Rechenfehler("Division durch Null" + wo) from None
                 except (ValueError, OverflowError) as e:

@@ -509,6 +509,8 @@ class App {
     if (zuviel) await UI.msg(`Hinweis: Diese Datei enthält mehr als ${MW.MAX_ORIGINAL} Durchläufe.\nModellwerk kann sie wieder öffnen, das Original-Moebius vermutlich nicht.`);
     let bytes;
     try { bytes = this.prgBytes(); } catch (e) { await UI.msg("Speichern fehlgeschlagen:\n" + e.message); return; }
+    if (this.sims.some((x) => x.programm.some((z) => /\bSTOP\b/i.test(z.split("//")[0]))))
+      await UI.msg("Hinweis: Das Programm enthält STOP. Das kennt das Original-Moebius nicht – dort meldet es einen Fehler.");
     const n = this.basisName();
     // als normale Webseite direkt als .prg; in claude.ai sind .prg-Downloads nicht erlaubt, dort in einer .zip
     if (!UI.imArtifact()) { if (await UI.save(n + ".prg", bytes)) UI.toast("Gespeichert."); return; }
@@ -676,7 +678,8 @@ class App {
       if (e.rechenfehler) await UI.msg("Rechenfehler: " + e.message);
       else { this.runner = null; await UI.msg((e.startwert ? "Wert fehlt:\n" : "Fehler im Programm:\n") + e.message); return false; }
     }
-    this.setStatus(`${s.variablen.length ? s.variablen[0].werte.length : 0} Werte berechnet`);
+    const anzahl = s.variablen.length ? s.variablen[0].werte.length : 0;
+    this.setStatus(this.runner && this.runner.gestoppt ? `${anzahl} Werte berechnet – Rechnung durch STOP beendet` : `${anzahl} Werte berechnet`);
     return true;
   }
   async weiterRechnen() {
@@ -684,6 +687,7 @@ class App {
     const vorhanden = Math.max(0, ...s.variablen.map((v) => v.werte.length));
     const frei = MW.MAX_WERTE - vorhanden;
     if (frei <= 0) { await UI.msg(`Es sind schon ${MW.MAX_WERTE} Werte berechnet (Maximum).`); return; }
+    if (this.runner && this.runnerSim === s && this.runner.gestoppt) { await UI.msg("Die Rechnung wurde durch STOP im Programm beendet.\nWeiter rechnen geht erst, wenn die Bedingung nicht mehr erfüllt ist."); return; }
     const n = await UI.inputInt("Weiter rechnen", "Anzahl weiterer Durchläufe:", Math.min(s.wiederhole, frei), 1, frei);
     if (!n) return;
     this.merke();
